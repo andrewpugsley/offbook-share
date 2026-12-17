@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#F3ECDC"/>
+  <rect x="44" y="44" width="424" height="424" rx="80" fill="#FBF8EF" stroke="#8E8571" stroke-width="8"/>
+  <rect x="76" y="76" width="360" height="360" rx="56" fill="none" stroke="#A6282D" stroke-width="10" stroke-dasharray="18 10"/>
+  <text x="256" y="292" text-anchor="middle" font-family="Georgia, serif" font-weight="700" font-size="184" fill="#1F1C18" letter-spacing="-6">OB</text>
+  <rect x="148" y="344" width="216" height="34" rx="6" fill="#A6282D"/>
+  <text x="256" y="368" text-anchor="middle" font-family="monospace" font-weight="700" font-size="20" fill="#F3ECDC" letter-spacing="3">OFFBOOK</text>
+</svg>

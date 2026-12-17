@@ -1,0 +1,18 @@
+{
+  "name": "OffBook",
+  "short_name": "OffBook",
+  "description": "Line-learning and script rehearsal companion.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F3ECDC",
+  "theme_color": "#F3ECDC",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
