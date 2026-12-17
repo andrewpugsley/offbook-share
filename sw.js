@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offbook-web-v2';
+const CACHE_NAME = 'offbook-web-v3';
 const ASSETS = [
   './',
   './index.html',

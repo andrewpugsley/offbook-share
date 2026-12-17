@@ -567,7 +567,7 @@ function renderTopBar() {
   const title = ui.screen === 'overview'
     ? payload.script.title
     : ui.screen === 'brief'
-      ? 'AI Brief & Strategy'
+      ? 'Show Summary & Briefing'
       : ui.screen === 'scene'
         ? payload.script.scenes[ui.activeSceneNumber - 1].heading
         : (ui.rehearsalSceneFilter ? payload.script.scenes[ui.rehearsalSceneFilter - 1].heading : payload.script.title);
@@ -645,7 +645,7 @@ function renderOverview() {
         </div>
         ${renderProgressBar(sum)}
         <div class="btn-row">
-          <button class="btn btn-spot btn-grow" data-action="open-brief">✦ AI Brief &amp; Rehearsal Plan</button>
+          <button class="btn btn-spot btn-grow" data-action="open-brief">✦ Show Summary &amp; Briefing</button>
           ${payload.script.spotifyUrl ? `<a class="btn btn-outline" href="${esc(payload.script.spotifyUrl)}" target="_blank" rel="noopener noreferrer">♫ Spotify</a>` : ''}
         </div>
       </div>
