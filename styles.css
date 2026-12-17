@@ -257,6 +257,15 @@ html[data-theme="curtain"] .masthead-rule-thin {
   to { opacity: 1; transform: translateY(0); }
 }
 
+.script-block.jump-flash {
+  animation: jumpFlash 1.4s ease-out;
+}
+
+@keyframes jumpFlash {
+  0% { box-shadow: 0 0 0 3px var(--accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
 .main-content.with-sticky-bar {
   padding-bottom: calc(96px + var(--safe-bottom));
 }

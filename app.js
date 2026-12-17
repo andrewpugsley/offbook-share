@@ -29,11 +29,19 @@ const ui = {
   gapExpanded: false,
   briefExpanded: false,
   optionsOpen: false,
+  listenThrough: false,
+  listenReadsMyLines: false,
+  sessionActive: false,
+  sessionCardIds: [],
+  sessionDoneIds: new Set(),
+  sessionMissedIds: new Set(),
+  sessionComplete: false,
   runIndex: 0,
   runRevealed: false,
   runReadAloud: false,
   scriptHideMine: false,
   scriptPeekIds: new Set(),
+  scrollToBlockId: null,
   expandedOffstageGroups: new Set(),
   modal: null, // null | { type: 'settings' } | { type: 'note', blockId: string }
   confirmReset: false,
@@ -444,23 +452,241 @@ function summarizeCards(cards) {
   };
 }
 
-// --- Speech Synthesis (Web Speech API, graceful fallback) ---
+// --- Speech Synthesis & Multi-Voice Casting (ported from VoiceCasting.kt) ---
+
+const VOICE_VARIATIONS = [
+  [1.0, 1.0],
+  [0.85, 0.95],
+  [1.15, 1.05],
+  [0.75, 0.9],
+  [1.25, 1.1],
+  [0.95, 1.0],
+  [1.08, 0.95]
+];
+
+let speechGen = 0;
+let speechTimer = null;
+let wakeLockSentinel = null;
+let voiceCastCache = null;
 
 function canSpeak() {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
 }
 
-function stopSpeech() {
-  if (canSpeak()) window.speechSynthesis.cancel();
+async function setScreenAwake(keep) {
+  try {
+    if (keep && 'wakeLock' in navigator && !wakeLockSentinel) {
+      wakeLockSentinel = await navigator.wakeLock.request('screen');
+    } else if (!keep && wakeLockSentinel) {
+      await wakeLockSentinel.release();
+      wakeLockSentinel = null;
+    }
+  } catch {
+    // Ignore wakeLock permission errors
+  }
 }
 
-function speakText(text, rate = 1.0) {
-  if (!canSpeak() || !text) return;
+function buildVoiceCast() {
+  if (!canSpeak() || !payload) return {};
+  const voices = window.speechSynthesis.getVoices() || [];
+  const usable = voices
+    .filter((v) => v.lang && v.lang.toLowerCase().startsWith('en'))
+    .sort((a, b) => {
+      const aGb = a.lang.toLowerCase() === 'en-gb' ? 0 : 1;
+      const bGb = b.lang.toLowerCase() === 'en-gb' ? 0 : 1;
+      if (aGb !== bGb) return aGb - bGb;
+      const aLoc = a.localService ? 0 : 1;
+      const bLoc = b.localService ? 0 : 1;
+      if (aLoc !== bLoc) return aLoc - bLoc;
+      return a.name.localeCompare(b.name);
+    });
+  const pool = usable.length ? usable : [null];
+  const chars = [...payload.script.characters].sort((a, b) => b.lineCount - a.lineCount).map((c) => c.name);
+  const cast = {};
+  chars.forEach((name, idx) => {
+    const voice = pool[idx % pool.length];
+    const [pitch, rate] = VOICE_VARIATIONS[Math.floor(idx / pool.length) % VOICE_VARIATIONS.length];
+    cast[name] = { voice, pitch, rate };
+  });
+  voiceCastCache = cast;
+  return cast;
+}
+
+if (canSpeak() && typeof window.speechSynthesis.addEventListener === 'function') {
+  window.speechSynthesis.addEventListener('voiceschanged', () => { voiceCastCache = null; });
+}
+
+function getVoicePart(character) {
+  if (!voiceCastCache) buildVoiceCast();
+  return (voiceCastCache && voiceCastCache[character]) || { voice: null, pitch: 1.0, rate: 1.0 };
+}
+
+function stopSpeech() {
+  speechGen++;
+  clearTimeout(speechTimer);
+  speechTimer = null;
+  if (canSpeak()) window.speechSynthesis.cancel();
+  if (!ui.listenThrough && !ui.runReadAloud) setScreenAwake(false);
+}
+
+function stopAllPlayback() {
+  ui.listenThrough = false;
+  ui.runReadAloud = false;
+  stopSpeech();
+  setScreenAwake(false);
+}
+
+function speakText(text, character = null, onDone = null) {
+  if (!canSpeak() || !text) {
+    if (onDone) onDone();
+    return;
+  }
+  const gen = ++speechGen;
+  clearTimeout(speechTimer);
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'en-GB';
-  u.rate = rate;
+  if (character) {
+    const part = getVoicePart(character);
+    if (part.voice) u.voice = part.voice;
+    u.pitch = part.pitch;
+    u.rate = part.rate;
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished || gen !== speechGen) return;
+    finished = true;
+    if (onDone) onDone();
+  };
+  u.onend = finish;
+  u.onerror = finish;
   window.speechSynthesis.speak(u);
+}
+
+function speakSequence(lines, onAllDone) {
+  const clean = (lines || []).filter((l) => (l.spokenText || l.text || '').trim());
+  if (!canSpeak() || !clean.length) {
+    if (onAllDone) onAllDone();
+    return;
+  }
+  const startGen = ++speechGen;
+  clearTimeout(speechTimer);
+  window.speechSynthesis.cancel();
+
+  let i = 0;
+  const next = () => {
+    if (startGen !== speechGen) return;
+    if (i >= clean.length) {
+      if (onAllDone) onAllDone();
+      return;
+    }
+    const item = clean[i++];
+    const u = new SpeechSynthesisUtterance(item.spokenText || item.text);
+    u.lang = 'en-GB';
+    const part = getVoicePart(item.character);
+    if (part.voice) u.voice = part.voice;
+    u.pitch = part.pitch;
+    u.rate = part.rate;
+    let done = false;
+    const step = () => {
+      if (done || startGen !== speechGen) return;
+      done = true;
+      next();
+    };
+    u.onend = step;
+    u.onerror = step;
+    window.speechSynthesis.speak(u);
+  };
+  next();
+}
+
+function flipCardInPlace(revealed) {
+  ui.cardRevealed = revealed;
+  const flipper = document.getElementById('cue-flipper');
+  if (flipper) flipper.classList.toggle('is-flipped', revealed);
+}
+
+function runListenStep() {
+  if (!ui.listenThrough || ui.screen !== 'rehearsal' || ui.rehearsalTab !== 'cards') return;
+  const deck = getActiveDeck();
+  const card = deck[ui.cardIndex];
+  if (!card) {
+    stopAllPlayback();
+    render();
+    return;
+  }
+  const gen = ++speechGen;
+  clearTimeout(speechTimer);
+  setScreenAwake(true);
+
+  const afterReveal = () => {
+    if (gen !== speechGen || !ui.listenThrough) return;
+    if (ui.cardIndex < deck.length - 1) {
+      slideToCard(ui.cardIndex + 1, 'next', undefined, () => {
+        if (ui.listenThrough) runListenStep();
+      });
+    } else {
+      ui.listenThrough = false;
+      setScreenAwake(false);
+      render();
+      showToast('Listen-through complete');
+    }
+  };
+
+  const handleOwnLine = () => {
+    if (gen !== speechGen || !ui.listenThrough) return;
+    if (ui.listenReadsMyLines) {
+      flipCardInPlace(true);
+      speakSequence([{ character: card.targetBlock.character, text: card.spokenTarget }], () => {
+        if (gen !== speechGen || !ui.listenThrough) return;
+        speechTimer = setTimeout(afterReveal, 900);
+      });
+    } else {
+      const words = card.spokenTarget.trim().split(/\s+/).filter(Boolean).length;
+      const pauseMs = 1500 + words * 450;
+      speechTimer = setTimeout(() => {
+        if (gen !== speechGen || !ui.listenThrough) return;
+        flipCardInPlace(true);
+        speechTimer = setTimeout(afterReveal, 1800);
+      }, pauseMs);
+    }
+  };
+
+  speechTimer = setTimeout(() => {
+    if (gen !== speechGen || !ui.listenThrough) return;
+    if (card.cueLines.length) {
+      speakSequence(card.cueLines, handleOwnLine);
+    } else {
+      handleOwnLine();
+    }
+  }, 350);
+}
+
+function runAutoSpeakCurrent() {
+  if (!ui.runReadAloud || ui.screen !== 'rehearsal' || ui.rehearsalTab !== 'run') return;
+  const scNum = ui.rehearsalSceneFilter || ui.activeSceneNumber || 1;
+  const sc = payload.script.scenes[scNum - 1];
+  const b = sc.blocks[ui.runIndex];
+  if (!b) return;
+  if (b.type === 'dialogue' && !isLineMine(sc, b)) {
+    const gen = ++speechGen;
+    setScreenAwake(true);
+    speakText(b.spokenText || b.text, b.character, () => {
+      // speakText incremented speechGen internally, so check ui.runReadAloud & current block match
+      if (!ui.runReadAloud || ui.screen !== 'rehearsal' || ui.rehearsalTab !== 'run') return;
+      if (sc.blocks[ui.runIndex]?.id !== b.id) return;
+      if (ui.runIndex < sc.blocks.length - 1) {
+        ui.runIndex = advanceRunToInteresting(sc, ui.runIndex + 1);
+        ui.runRevealed = false;
+        render();
+        runAutoSpeakCurrent();
+      } else {
+        ui.runReadAloud = false;
+        setScreenAwake(false);
+        render();
+      }
+    });
+  }
 }
 
 // --- HTML escaping ---
@@ -491,6 +717,11 @@ function isIosSafariNotStandalone() {
 function getActiveDeck() {
   const base = generateCueCards(ui.rehearsalSceneFilter);
   if (ui.cardDeckMode === 'today') {
+    if (ui.sessionActive && ui.sessionCardIds.length) {
+      const set = new Set(ui.sessionCardIds);
+      const filtered = base.filter((c) => set.has(c.id));
+      if (filtered.length) return filtered;
+    }
     const today = localEpochDay();
     const offBookDay = parseIsoDay(state.offBookDate);
     const plan = buildDailyPlan(base, state.cardMemory, today, offBookDay);
@@ -574,7 +805,9 @@ function renderTopBar() {
         : (ui.rehearsalSceneFilter ? payload.script.scenes[ui.rehearsalSceneFilter - 1].heading : payload.script.title);
   const sub = ui.screen === 'overview'
     ? `Playing ${roleDisplayName()} · ${payload.script.draft}`
-    : `Playing ${roleDisplayName()}`;
+    : (ui.screen === 'rehearsal' && ui.rehearsalTab === 'cards' && ui.sessionActive)
+      ? `Today · ${ui.sessionDoneIds.size} of ${ui.sessionCardIds.length} done`
+      : `Playing ${roleDisplayName()}`;
 
   return `
     <header class="topbar">
@@ -968,16 +1201,46 @@ function renderRehearsalScreen() {
   let body = '';
   let hasStickyBar = false;
   if (ui.rehearsalTab === 'cards') {
-    const deck = getActiveDeck();
-    hasStickyBar = deck.length > 0;
-    body = renderCueCardsTab(deck);
+    if (ui.sessionComplete) {
+      body = renderTodayDoneCard();
+    } else {
+      const deck = getActiveDeck();
+      hasStickyBar = deck.length > 0;
+      body = renderCueCardsTab(deck);
+    }
   } else if (ui.rehearsalTab === 'run') {
     body = renderRunSceneTab();
   } else {
+    hasStickyBar = true;
     body = renderFullScriptTab();
   }
 
   return `<main class="main-content ${hasStickyBar ? 'with-sticky-bar' : ''}">${tabs}${body}</main>`;
+}
+
+function renderTodayDoneCard() {
+  const doneCount = ui.sessionDoneIds.size;
+  const missedCount = ui.sessionMissedIds.size;
+  const today = localEpochDay();
+  const offBookDay = parseIsoDay(state.offBookDate);
+  const allCards = generateCueCards(null);
+  const plan = buildDailyPlan(allCards, state.cardMemory, today, offBookDay);
+  const dueTomorrow = allCards.filter((c) => state.cardMemory[c.id]?.dueDay === today + 1).length;
+
+  return `
+    <div class="card card-emphasis" style="display:flex;flex-direction:column;gap:12px;padding:20px;">
+      <div style="font-family:var(--font-display);font-size:21px;">Today’s practice is done</div>
+      <p class="small" style="margin:0;">You went over <strong>${doneCount}</strong> ${doneCount === 1 ? 'line' : 'lines'}.</p>
+      ${missedCount > 0 ? `
+        <p class="small muted" style="margin:0;">${missedCount} ${missedCount === 1 ? 'line' : 'lines'} needed another look. One more go while they are fresh?</p>
+        <button class="btn btn-primary" data-action="session-retry-missed">Go over ${missedCount === 1 ? 'it' : `those ${missedCount}`} again</button>
+        <button class="btn btn-outline" data-action="session-finish">Done for now</button>
+      ` : `
+        <p class="small muted" style="margin:0;">Every one came back. ${dueTomorrow} due tomorrow${plan.unseenCount ? ` · ${plan.unseenCount} unseen remaining` : ''}.</p>
+        <button class="btn btn-primary" data-action="session-finish">Done</button>
+      `}
+    </div>
+  `;
 }
 
 function renderCueCardsTab(deck) {
@@ -991,7 +1254,8 @@ function renderCueCardsTab(deck) {
         <option value="" ${ui.rehearsalSceneFilter == null ? 'selected' : ''}>All scenes (${generateCueCards(null).length})</option>
         ${sceneOptions}
       </select>
-      <button class="pill-btn" data-action="toggle-options">${ui.optionsOpen ? 'Hide options' : 'Options'}</button>
+      ${canSpeak() ? `<button class="pill-btn ${ui.listenThrough ? 'badge-accent' : ''}" data-action="toggle-listen-through">${ui.listenThrough ? '⏹ Stop' : '🎧 Listen'}</button>` : ''}
+      <button class="pill-btn" data-action="toggle-options">${ui.optionsOpen ? 'Hide' : 'Options'}</button>
     </div>
   `;
 
@@ -1028,10 +1292,15 @@ function renderCueCardsTab(deck) {
           </div>
         </div>
       </div>
-      <div>
+      <div class="chip-row">
         <button class="chip ${state.includeEnsemble ? 'active' : ''}" data-action="toggle-ensemble">
           ${state.includeEnsemble ? '✓ Including on-stage ensemble' : 'Solo &amp; shared lines only'}
         </button>
+        ${canSpeak() ? `
+          <button class="chip ${ui.listenReadsMyLines ? 'active' : ''}" data-action="toggle-listen-my-lines">
+            ${ui.listenReadsMyLines ? '✓ Listen-through reads my lines' : 'Listen-through pauses for me'}
+          </button>
+        ` : ''}
       </div>
     </div>
   ` : '';
@@ -1268,9 +1537,24 @@ function renderRunSceneTab() {
   return `${controls}<div style="display:flex;flex-direction:column;gap:8px;">${feed}</div>${actionBar}`;
 }
 
+function getScriptJumpIds(sc) {
+  const roles = state.selectedRoles.map((r) => r.toLowerCase());
+  const ids = [];
+  for (const b of sc.blocks) {
+    if (b.type === 'dialogue' && isLineMine(sc, b)) {
+      ids.push(b.id);
+    } else if (b.type === 'direction') {
+      const low = b.text.toLowerCase();
+      if (roles.some((r) => low.includes(r))) ids.push(b.id);
+    }
+  }
+  return ids;
+}
+
 function renderFullScriptTab() {
   const scNum = ui.rehearsalSceneFilter || ui.activeSceneNumber || 1;
   const sc = payload.script.scenes[scNum - 1];
+  const jumpIds = getScriptJumpIds(sc);
   const sceneOpts = payload.script.scenes.map((s) =>
     `<option value="${s.number}" ${s.number === scNum ? 'selected' : ''}>S${s.number}: ${esc(s.shortTitle)}</option>`
   ).join('');
@@ -1300,17 +1584,17 @@ function renderFullScriptTab() {
       pageMarker = `<div class="section-label" style="margin-top:8px;">Page ${b.page}</div>${pageArtHtml}`;
     }
     if (b.type === 'song') {
-      return `${pageMarker}<div class="song-banner"><span>♪ <strong>${esc(b.title)}</strong> ${b.artist ? `— ${esc(b.artist)}` : ''}</span><span class="badge">${esc(b.kind)}</span></div>`;
+      return `${pageMarker}<div class="song-banner" id="blk-${b.id}"><span>♪ <strong>${esc(b.title)}</strong> ${b.artist ? `— ${esc(b.artist)}` : ''}</span><span class="badge">${esc(b.kind)}</span></div>`;
     }
     if (b.type === 'direction') {
-      return `${pageMarker}<div class="script-block"><div class="stage-dir">${esc(b.text)}</div></div>`;
+      return `${pageMarker}<div class="script-block" id="blk-${b.id}"><div class="stage-dir">${esc(b.text)}</div></div>`;
     }
     const mine = isLineMine(sc, b);
     const isCut = !!state.cuts[b.id];
     const hidden = mine && ui.scriptHideMine && !ui.scriptPeekIds.has(b.id);
     const note = state.notes[b.id];
     return `${pageMarker}
-      <div class="script-block ${mine ? 'mine' : ''} ${isCut ? 'is-cut' : ''}">
+      <div class="script-block ${mine ? 'mine' : ''} ${isCut ? 'is-cut' : ''}" id="blk-${b.id}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           <span class="speaker-tag ${mine ? 'mine' : ''}">${esc(b.displayCharacter || b.character)}${b.parenthetical ? ` <span style="font-weight:400;text-transform:none;">${esc(b.parenthetical)}</span>` : ''}</span>
           <div style="display:flex;gap:6px;align-items:center;">
@@ -1341,7 +1625,19 @@ function renderFullScriptTab() {
     </div>
   `;
 
-  return `${bar}<div style="display:flex;flex-direction:column;gap:6px;">${blocksHtml}</div>${pager}`;
+  const stickyJump = `
+    <div class="sticky-bar">
+      <div class="sticky-bar-inner">
+        <div class="nav-row">
+          <button class="pill-btn" data-action="script-jump-mine" data-dir="prev" ${!jumpIds.length ? 'disabled' : ''}>← Prev mine</button>
+          <span class="small muted">${jumpIds.length ? `${jumpIds.length} cues/lines` : 'No lines in scene'}</span>
+          <button class="pill-btn" data-action="script-jump-mine" data-dir="next" ${!jumpIds.length ? 'disabled' : ''}>Next mine →</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return `${bar}<div style="display:flex;flex-direction:column;gap:6px;">${blocksHtml}</div>${pager}${stickyJump}`;
 }
 
 function renderModal() {
@@ -1422,6 +1718,17 @@ function renderModal() {
             <button class="btn btn-outline" data-action="toggle-show-code">${ui.showCodeInModal ? 'Hide' : 'Show'}</button>
           </div>
           ${ui.showCodeInModal ? `<div class="input-field" style="user-select:all;-webkit-user-select:all;">${esc(activeCode)}</div>` : ''}
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--rule-soft);">
+          <div class="section-label">Progress Backup</div>
+          <div class="btn-row">
+            <button class="btn btn-outline btn-grow" data-action="export-backup">Export progress</button>
+            <label class="btn btn-outline btn-grow" style="cursor:pointer;">
+              Restore progress
+              <input type="file" id="import-backup-input" accept=".json,application/json" style="display:none;">
+            </label>
+          </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--rule-soft);">
@@ -1511,6 +1818,38 @@ function bindAppEvents() {
     });
   }
 
+  const backupIn = document.getElementById('import-backup-input');
+  if (backupIn) {
+    backupIn.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!data || typeof data.cardMemory !== 'object') throw new Error('Invalid progress file');
+        state = { ...defaultState(), ...state, ...data };
+        saveState();
+        ui.modal = null;
+        render();
+        showToast('Progress restored');
+      } catch {
+        showToast('Could not read progress file');
+      }
+    });
+  }
+
+  if (ui.scrollToBlockId) {
+    const id = ui.scrollToBlockId;
+    ui.scrollToBlockId = null;
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`blk-${id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('jump-flash');
+      }
+    });
+  }
+
   // Touch swipe with live drag feedback on cue card
   const swipeCard = document.getElementById('swipe-card');
   if (swipeCard) {
@@ -1554,9 +1893,11 @@ function bindAppEvents() {
       const deck = getActiveDeck();
       if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         if (dx < 0 && ui.cardIndex < deck.length - 1) {
+          stopAllPlayback();
           slideToCard(ui.cardIndex + 1, 'next', swipeCard);
           return;
         } else if (dx > 0 && ui.cardIndex > 0) {
+          stopAllPlayback();
           slideToCard(ui.cardIndex - 1, 'prev', swipeCard);
           return;
         }
@@ -1567,7 +1908,7 @@ function bindAppEvents() {
   }
 }
 
-function slideToCard(nextIndex, dir, swipeEl = document.getElementById('swipe-card')) {
+function slideToCard(nextIndex, dir, swipeEl = document.getElementById('swipe-card'), onDone = null) {
   const commit = () => {
     ui.cardIndex = nextIndex;
     ui.cardRevealed = false;
@@ -1575,6 +1916,7 @@ function slideToCard(nextIndex, dir, swipeEl = document.getElementById('swipe-ca
     ui.gapExpanded = false;
     ui.cardSlideDir = dir;
     render();
+    if (onDone) onDone();
   };
   if (swipeEl) {
     swipeEl.classList.remove('dragging', 'slide-in-next', 'slide-in-prev');
@@ -1595,7 +1937,9 @@ document.addEventListener('click', (e) => {
 
   switch (action) {
     case 'back':
-      stopSpeech();
+      stopAllPlayback();
+      ui.sessionActive = false;
+      ui.sessionComplete = false;
       if (ui.screen === 'rehearsal' && ui.rehearsalSceneFilter) {
         ui.activeSceneNumber = ui.rehearsalSceneFilter;
         ui.screen = 'scene';
@@ -1652,26 +1996,44 @@ document.addEventListener('click', (e) => {
       break;
     }
 
-    case 'start-rehearsal':
-      ui.cardDeckMode = target.getAttribute('data-mode') || 'all';
+    case 'start-rehearsal': {
+      stopAllPlayback();
+      const mode = target.getAttribute('data-mode') || 'all';
+      ui.cardDeckMode = mode;
       ui.rehearsalSceneFilter = null;
       ui.rehearsalTab = 'cards';
       ui.cardIndex = 0;
       ui.cardRevealed = false;
       ui.peekWordCount = 0;
       ui.gapExpanded = false;
+      ui.sessionDoneIds = new Set();
+      ui.sessionMissedIds = new Set();
+      ui.sessionComplete = false;
+      if (mode === 'today') {
+        const all = generateCueCards(null);
+        const plan = buildDailyPlan(all, state.cardMemory, localEpochDay(), parseIsoDay(state.offBookDate));
+        ui.sessionCardIds = [...plan.cardIds];
+        ui.sessionActive = ui.sessionCardIds.length > 0;
+      } else {
+        ui.sessionCardIds = [];
+        ui.sessionActive = false;
+      }
       ui.screen = 'rehearsal';
       render();
       window.scrollTo(0, 0);
       break;
+    }
 
     case 'rehearse-scene': {
+      stopAllPlayback();
       const scNum = Number(target.getAttribute('data-scene'));
       const tab = target.getAttribute('data-tab') || 'cards';
       ui.activeSceneNumber = scNum;
       ui.rehearsalSceneFilter = scNum;
       ui.rehearsalTab = tab;
       ui.cardDeckMode = 'all';
+      ui.sessionActive = false;
+      ui.sessionComplete = false;
       ui.cardIndex = 0;
       ui.cardRevealed = false;
       ui.peekWordCount = 0;
@@ -1685,7 +2047,7 @@ document.addEventListener('click', (e) => {
     }
 
     case 'set-tab':
-      stopSpeech();
+      stopAllPlayback();
       ui.rehearsalTab = target.getAttribute('data-tab');
       if (ui.rehearsalTab === 'run') {
         const scNum = ui.rehearsalSceneFilter || ui.activeSceneNumber || 1;
@@ -1770,18 +2132,53 @@ document.addEventListener('click', (e) => {
       render();
       break;
 
+    case 'toggle-listen-through':
+      ui.listenThrough = !ui.listenThrough;
+      if (!ui.listenThrough) {
+        stopSpeech();
+        render();
+      } else {
+        render();
+        runListenStep();
+      }
+      break;
+
+    case 'toggle-listen-my-lines':
+      ui.listenReadsMyLines = !ui.listenReadsMyLines;
+      render();
+      break;
+
+    case 'session-retry-missed':
+      ui.sessionCardIds = [...ui.sessionMissedIds];
+      ui.sessionDoneIds = new Set();
+      ui.sessionMissedIds = new Set();
+      ui.sessionComplete = false;
+      ui.cardDeckMode = 'today';
+      ui.cardIndex = 0;
+      ui.cardRevealed = false;
+      ui.peekWordCount = 0;
+      render();
+      break;
+
+    case 'session-finish':
+      stopAllPlayback();
+      ui.sessionActive = false;
+      ui.sessionComplete = false;
+      ui.screen = 'overview';
+      render();
+      window.scrollTo(0, 0);
+      break;
+
     case 'speak-cue': {
       const deck = getActiveDeck();
       const card = deck[ui.cardIndex];
-      if (card) {
-        const txt = card.cueLines.map((c) => c.spokenText || c.text).join('. ');
-        speakText(txt);
-      }
+      if (card) speakSequence(card.cueLines);
       break;
     }
 
     case 'prev-card':
       if (ui.cardIndex > 0) {
+        stopAllPlayback();
         slideToCard(ui.cardIndex - 1, 'prev');
       }
       break;
@@ -1789,12 +2186,14 @@ document.addEventListener('click', (e) => {
     case 'next-card': {
       const deck = getActiveDeck();
       if (ui.cardIndex < deck.length - 1) {
+        stopAllPlayback();
         slideToCard(ui.cardIndex + 1, 'next');
       }
       break;
     }
 
     case 'grade-card': {
+      stopAllPlayback();
       const recall = target.getAttribute('data-recall');
       const deck = getActiveDeck();
       const card = deck[ui.cardIndex];
@@ -1803,9 +2202,18 @@ document.addEventListener('click', (e) => {
         const offBookDay = parseIsoDay(state.offBookDate);
         state.cardMemory[card.id] = reviewCard(state.cardMemory[card.id], recall, today, offBookDay);
         saveState();
+        if (ui.sessionActive) {
+          ui.sessionDoneIds.add(card.id);
+          if (recall === 'FORGOT' || recall === 'SHAKY') ui.sessionMissedIds.add(card.id);
+          else ui.sessionMissedIds.delete(card.id);
+        }
         const newDeck = getActiveDeck();
-        if (ui.cardIndex < newDeck.length - 1) {
-          const nextIdx = (ui.cardDeckMode === 'all' || recall === 'FORGOT') ? ui.cardIndex + 1 : ui.cardIndex;
+        if (ui.sessionActive && ui.cardIndex >= newDeck.length - 1) {
+          ui.sessionComplete = true;
+          ui.cardRevealed = false;
+          render();
+        } else if (ui.cardIndex < newDeck.length - 1) {
+          const nextIdx = (ui.sessionActive || ui.cardDeckMode === 'all' || recall === 'FORGOT') ? ui.cardIndex + 1 : ui.cardIndex;
           slideToCard(nextIdx, 'next');
         } else {
           ui.cardIndex = Math.max(0, newDeck.length - 1);
@@ -1819,11 +2227,16 @@ document.addEventListener('click', (e) => {
       break;
     }
 
-    case 'jump-to-script':
+    case 'jump-to-script': {
+      stopAllPlayback();
+      const deck = getActiveDeck();
+      const card = deck[ui.cardIndex];
       ui.rehearsalSceneFilter = Number(target.getAttribute('data-scene'));
+      ui.scrollToBlockId = card ? (card.cueLines[0]?.id || card.targetBlock.id) : null;
       ui.rehearsalTab = 'script';
       render();
       break;
+    }
 
     case 'jump-card-for-block': {
       const blkId = target.getAttribute('data-block');
@@ -1842,8 +2255,13 @@ document.addEventListener('click', (e) => {
 
     case 'toggle-run-aloud':
       ui.runReadAloud = !ui.runReadAloud;
-      if (!ui.runReadAloud) stopSpeech();
-      render();
+      if (!ui.runReadAloud) {
+        stopSpeech();
+        render();
+      } else {
+        render();
+        runAutoSpeakCurrent();
+      }
       break;
 
     case 'run-restart': {
@@ -1852,6 +2270,7 @@ document.addEventListener('click', (e) => {
       ui.runIndex = advanceRunToInteresting(payload.script.scenes[scNum - 1], 0);
       ui.runRevealed = false;
       render();
+      if (ui.runReadAloud) runAutoSpeakCurrent();
       break;
     }
 
@@ -1861,11 +2280,8 @@ document.addEventListener('click', (e) => {
       if (ui.runIndex < sc.blocks.length - 1) {
         ui.runIndex = advanceRunToInteresting(sc, ui.runIndex + 1);
         ui.runRevealed = false;
-        const b = sc.blocks[ui.runIndex];
-        if (ui.runReadAloud && b && b.type === 'dialogue' && !isLineMine(sc, b)) {
-          speakText(b.spokenText || b.text);
-        }
         render();
+        if (ui.runReadAloud) runAutoSpeakCurrent();
       }
       break;
     }
@@ -1899,16 +2315,14 @@ document.addEventListener('click', (e) => {
       if (ui.runIndex < sc.blocks.length - 1) {
         ui.runIndex = advanceRunToInteresting(sc, ui.runIndex + 1);
         ui.runRevealed = false;
-        const nb = sc.blocks[ui.runIndex];
-        if (ui.runReadAloud && nb && nb.type === 'dialogue' && !isLineMine(sc, nb)) {
-          speakText(nb.spokenText || nb.text);
-        }
       }
       render();
+      if (ui.runReadAloud) runAutoSpeakCurrent();
       break;
     }
 
     case 'run-next-scene': {
+      stopSpeech();
       const n = Number(target.getAttribute('data-scene'));
       ui.rehearsalSceneFilter = n;
       ui.activeSceneNumber = n;
@@ -1916,6 +2330,53 @@ document.addEventListener('click', (e) => {
       ui.runRevealed = false;
       render();
       window.scrollTo(0, 0);
+      if (ui.runReadAloud) runAutoSpeakCurrent();
+      break;
+    }
+
+    case 'script-jump-mine': {
+      const dir = target.getAttribute('data-dir');
+      const scNum = ui.rehearsalSceneFilter || ui.activeSceneNumber || 1;
+      const sc = payload.script.scenes[scNum - 1];
+      const jumpIds = getScriptJumpIds(sc);
+      if (!jumpIds.length) break;
+      const midY = window.innerHeight * 0.42;
+      let targetId = jumpIds[0];
+      if (dir === 'next') {
+        const found = jumpIds.find((id) => {
+          const r = document.getElementById(`blk-${id}`)?.getBoundingClientRect();
+          return r && r.top > midY + 12;
+        });
+        targetId = found || jumpIds[0];
+      } else {
+        const rev = [...jumpIds].reverse();
+        const found = rev.find((id) => {
+          const r = document.getElementById(`blk-${id}`)?.getBoundingClientRect();
+          return r && r.top < midY - 12;
+        });
+        targetId = found || jumpIds[jumpIds.length - 1];
+      }
+      const el = document.getElementById(`blk-${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('jump-flash');
+        void el.offsetWidth;
+        el.classList.add('jump-flash');
+      }
+      break;
+    }
+
+    case 'export-backup': {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'offbook-progress.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Progress exported');
       break;
     }
 
