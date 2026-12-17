@@ -10,6 +10,7 @@ const SHOW_RUN_MAX_DAYS = 7;
 const DEFAULT_NEW_PER_DAY = 10;
 
 let payload = null; // { script, analysis }
+let media = null; // { cover, byPage, byScene, byId }
 let activeCode = '';
 
 const ui = {
@@ -108,10 +109,10 @@ function b64ToBytes(b64) {
   return bytes;
 }
 
-async function decryptPayload(passphrase) {
+async function decryptJsonFile(url, passphrase) {
   const code = passphrase.trim();
   if (!code) throw new Error('Enter an access code.');
-  const res = await fetch('./payload.enc.json', { cache: 'no-cache' });
+  const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`Could not load script data (HTTP ${res.status}).`);
   const enc = await res.json();
   const salt = b64ToBytes(enc.salt);
@@ -136,6 +137,37 @@ async function decryptPayload(passphrase) {
   const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ct);
   const plainText = new TextDecoder().decode(plainBuf);
   return JSON.parse(plainText);
+}
+
+async function decryptPayload(passphrase) {
+  return decryptJsonFile('./payload.enc.json', passphrase);
+}
+
+async function loadMediaInBackground(passphrase) {
+  try {
+    const raw = await decryptJsonFile('./media.enc.json', passphrase);
+    const byPage = {};
+    const byScene = {};
+    const byId = {};
+    let cover = null;
+    for (const item of raw.images || []) {
+      byId[item.id] = item;
+      if (item.page === 1 && !cover) {
+        cover = item;
+        continue;
+      }
+      if (!byPage[item.page]) byPage[item.page] = [];
+      byPage[item.page].push(item);
+      if (item.scene) {
+        if (!byScene[item.scene]) byScene[item.scene] = [];
+        byScene[item.scene].push(item);
+      }
+    }
+    media = { cover, byPage, byScene, byId };
+    if (ui.unlocked) render();
+  } catch {
+    // Media is optional; script works even if media fails to load
+  }
 }
 
 // --- Time & ReviewScheduler (ported from ReviewScheduler.kt & DailyPlan.kt) ---
@@ -598,19 +630,24 @@ function renderOverview() {
   ` : '';
 
   // Role & AI brief card
+  const coverArt = media?.cover;
   const briefCard = `
-    <div class="card card-emphasis" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-        <div>
-          <div style="font-family:var(--font-display);font-size:20px;">${esc(roleDisplayName())}</div>
-          <div class="small muted">${isDefault ? esc(payload.analysis.characterBrief.bio) : 'Custom role selection'}</div>
+    <div class="card card-emphasis art-card" style="display:flex;flex-direction:column;gap:10px;">
+      ${coverArt ? `<div class="art-card-bg" style="background-image:url('${coverArt.src}');"></div>` : ''}
+      <div class="art-card-scrim" style="gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+          ${coverArt ? `<img class="cover-thumb" src="${coverArt.src}" alt="Show artwork" data-action="view-art" data-art-id="${esc(coverArt.id)}" style="cursor:pointer;">` : ''}
+          <div style="flex:1;min-width:0;">
+            <div style="font-family:var(--font-display);font-size:20px;">${esc(roleDisplayName())}</div>
+            <div class="small muted">${isDefault ? esc(payload.analysis.characterBrief.bio) : 'Custom role selection'}</div>
+          </div>
+          <button class="pill-btn" data-action="open-settings">Switch role</button>
         </div>
-        <button class="pill-btn" data-action="open-settings">Switch role</button>
-      </div>
-      ${renderProgressBar(sum)}
-      <div class="btn-row">
-        <button class="btn btn-spot btn-grow" data-action="open-brief">✦ AI Brief &amp; Rehearsal Plan</button>
-        ${payload.script.spotifyUrl ? `<a class="btn btn-outline" href="${esc(payload.script.spotifyUrl)}" target="_blank" rel="noopener noreferrer">♫ Spotify</a>` : ''}
+        ${renderProgressBar(sum)}
+        <div class="btn-row">
+          <button class="btn btn-spot btn-grow" data-action="open-brief">✦ AI Brief &amp; Rehearsal Plan</button>
+          ${payload.script.spotifyUrl ? `<a class="btn btn-outline" href="${esc(payload.script.spotifyUrl)}" target="_blank" rel="noopener noreferrer">♫ Spotify</a>` : ''}
+        </div>
       </div>
     </div>
   `;
@@ -715,25 +752,29 @@ function renderOverview() {
       const lineBadge = scCards.length > 0
         ? `${scCards.length} card${scCards.length === 1 ? '' : 's'}`
         : 'Silent cameo';
+      const sceneArt = media?.byScene?.[sc.number]?.[0];
 
       items.push(`
-        <button class="card scene-row" data-action="open-scene" data-scene="${sc.number}">
-          <div class="scene-row-head">
-            <div class="scene-row-title">${esc(sc.heading)}</div>
-            <span class="badge ${scCards.length > 0 ? 'badge-accent' : ''}">${lineBadge}</span>
-          </div>
-          <div class="small muted">${esc(an.recap)}</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-            <span class="badge">p${sc.pageStart}–${sc.pageEnd}</span>
-            ${entCue ? `<span class="badge">Cue: ${esc(entCue)}</span>` : (scCards.length ? `<span class="badge badge-ok">Opens scene</span>` : '')}
-            ${songs.map((sg) => `<span class="badge badge-spot">♪ ${esc(sg.title)}</span>`).join('')}
-          </div>
-          ${scSum.total > 0 ? `
-            <div class="progress-track" style="height:5px;">
-              <div class="progress-seg-ok" style="width:${(scSum.learned * 100 / scSum.total).toFixed(1)}%"></div>
-              <div class="progress-seg-shaky" style="width:${(scSum.shaky * 100 / scSum.total).toFixed(1)}%"></div>
+        <button class="card scene-row art-card" data-action="open-scene" data-scene="${sc.number}">
+          ${sceneArt ? `<div class="art-card-bg" style="background-image:url('${sceneArt.src}');"></div>` : ''}
+          <div class="art-card-scrim">
+            <div class="scene-row-head">
+              <div class="scene-row-title">${esc(sc.heading)}</div>
+              <span class="badge ${scCards.length > 0 ? 'badge-accent' : ''}">${lineBadge}</span>
             </div>
-          ` : ''}
+            <div class="small muted">${esc(an.recap)}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <span class="badge">p${sc.pageStart}–${sc.pageEnd}</span>
+              ${entCue ? `<span class="badge">Cue: ${esc(entCue)}</span>` : (scCards.length ? `<span class="badge badge-ok">Opens scene</span>` : '')}
+              ${songs.map((sg) => `<span class="badge badge-spot">♪ ${esc(sg.title)}</span>`).join('')}
+            </div>
+            ${scSum.total > 0 ? `
+              <div class="progress-track" style="height:5px;">
+                <div class="progress-seg-ok" style="width:${(scSum.learned * 100 / scSum.total).toFixed(1)}%"></div>
+                <div class="progress-seg-shaky" style="width:${(scSum.shaky * 100 / scSum.total).toFixed(1)}%"></div>
+              </div>
+            ` : ''}
+          </div>
         </button>
       `);
     }
@@ -835,25 +876,47 @@ function renderScenePage() {
   const an = payload.analysis.scenes[sc.number - 1];
   const scCards = generateCueCards(sc.number);
   const sum = summarizeCards(scCards);
+  const sceneArts = media?.byScene?.[sc.number] || [];
+  const heroArt = sceneArts[0];
 
   return `
     <main class="main-content">
-      <div class="card card-emphasis" style="display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="badge">Pages ${sc.pageStart}–${sc.pageEnd}</span>
-          <span class="badge ${an.bozOnStage ? 'badge-accent' : ''}">${an.bozOnStage ? (scCards.length ? `${scCards.length} cue cards` : 'Silent on stage') : 'Offstage'}</span>
-        </div>
-        <div style="font-family:var(--font-display);font-size:20px;">${esc(sc.heading)}</div>
-        <p class="small" style="margin:0;">${esc(an.recap)}</p>
-        ${sum.total > 0 ? renderProgressBar(sum) : ''}
-        <div class="btn-row">
-          ${scCards.length > 0 ? `
-            <button class="btn btn-primary btn-grow" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="cards">Cue cards</button>
-            <button class="btn btn-secondary" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="run">Run scene</button>
-          ` : ''}
-          <button class="btn btn-outline ${scCards.length === 0 ? 'btn-grow' : ''}" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="script">Full script</button>
+      <div class="card card-emphasis art-card" style="display:flex;flex-direction:column;gap:10px;">
+        ${heroArt ? `<div class="art-card-bg" style="background-image:url('${heroArt.src}');"></div>` : ''}
+        <div class="art-card-scrim" style="gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge">Pages ${sc.pageStart}–${sc.pageEnd}</span>
+            <span class="badge ${an.bozOnStage ? 'badge-accent' : ''}">${an.bozOnStage ? (scCards.length ? `${scCards.length} cue cards` : 'Silent on stage') : 'Offstage'}</span>
+          </div>
+          <div style="font-family:var(--font-display);font-size:20px;">${esc(sc.heading)}</div>
+          <p class="small" style="margin:0;">${esc(an.recap)}</p>
+          ${sum.total > 0 ? renderProgressBar(sum) : ''}
+          <div class="btn-row">
+            ${scCards.length > 0 ? `
+              <button class="btn btn-primary btn-grow" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="cards">Cue cards</button>
+              <button class="btn btn-secondary" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="run">Run scene</button>
+            ` : ''}
+            <button class="btn btn-outline ${scCards.length === 0 ? 'btn-grow' : ''}" data-action="rehearse-scene" data-scene="${sc.number}" data-tab="script">Full script</button>
+          </div>
         </div>
       </div>
+
+      ${sceneArts.length ? `
+        <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-family:var(--font-display);font-size:17px;">Stage Backdrop Artwork</div>
+            <span class="tiny muted">Tap to enlarge</span>
+          </div>
+          <div class="art-strip">
+            ${sceneArts.map((a) => `
+              <button class="art-thumb-btn" data-action="view-art" data-art-id="${esc(a.id)}">
+                <img src="${a.src}" alt="Scene ${sc.number} page ${a.page}" loading="lazy">
+                <span class="art-thumb-cap">Page ${a.page}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
 
       ${an.bozOnStage ? `
         <div class="card" style="display:flex;flex-direction:column;gap:8px;">
@@ -1197,7 +1260,13 @@ function renderFullScriptTab() {
     let pageMarker = '';
     if (b.page !== lastPage) {
       lastPage = b.page;
-      pageMarker = `<div class="section-label" style="margin-top:8px;">Page ${b.page}</div>`;
+      const pageArts = media?.byPage?.[b.page] || [];
+      const pageArtHtml = pageArts.map((a) => `
+        <button class="script-art-wrap" style="width:100%;" data-action="view-art" data-art-id="${esc(a.id)}">
+          <img src="${a.src}" alt="Page ${b.page} stage art" loading="lazy">
+        </button>
+      `).join('');
+      pageMarker = `<div class="section-label" style="margin-top:8px;">Page ${b.page}</div>${pageArtHtml}`;
     }
     if (b.type === 'song') {
       return `${pageMarker}<div class="song-banner"><span>♪ <strong>${esc(b.title)}</strong> ${b.artist ? `— ${esc(b.artist)}` : ''}</span><span class="badge">${esc(b.kind)}</span></div>`;
@@ -1245,6 +1314,22 @@ function renderFullScriptTab() {
 }
 
 function renderModal() {
+  if (ui.modal.type === 'art') {
+    const item = media?.byId?.[ui.modal.artId];
+    if (!item) return '';
+    return `
+      <div class="modal-backdrop" data-action="close-modal-backdrop">
+        <div class="modal-sheet">
+          <div class="modal-header">
+            <strong style="font-family:var(--font-display);font-size:18px;">${item.page === 1 ? 'Show Artwork' : `Stage Backdrop · Page ${item.page}`}</strong>
+            <button class="pill-btn" data-action="close-modal">Close</button>
+          </div>
+          <img class="lightbox-img" src="${item.src}" alt="Stage artwork page ${item.page}">
+        </div>
+      </div>
+    `;
+  }
+
   if (ui.modal.type === 'note') {
     const blkId = ui.modal.blockId;
     const existing = state.notes[blkId] || '';
@@ -1790,6 +1875,11 @@ document.addEventListener('click', (e) => {
       render();
       break;
 
+    case 'view-art':
+      ui.modal = { type: 'art', artId: target.getAttribute('data-art-id') };
+      render();
+      break;
+
     case 'save-note': {
       const blkId = target.getAttribute('data-block');
       const txt = document.getElementById('note-textarea').value.trim();
@@ -1920,6 +2010,7 @@ async function attemptUnlock(code) {
     ui.unlocked = true;
     ui.unlockBusy = false;
     render();
+    loadMediaInBackground(activeCode);
   } catch (err) {
     ui.unlockBusy = false;
     ui.unlocked = false;

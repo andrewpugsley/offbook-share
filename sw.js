@@ -1,4 +1,4 @@
-const CACHE_NAME = 'offbook-web-v1';
+const CACHE_NAME = 'offbook-web-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -6,7 +6,9 @@ const ASSETS = [
   './app.js',
   './manifest.webmanifest',
   './icon.svg',
+  './paper_texture.jpg',
   './payload.enc.json',
+  './media.enc.json',
   './fonts/special_elite.ttf',
   './fonts/courier_prime_regular.ttf',
   './fonts/courier_prime_bold.ttf'
