@@ -24,6 +24,7 @@ const ui = {
   cardDeckMode: 'all', // 'all' | 'today' | 'shaky'
   cardIndex: 0,
   cardRevealed: false,
+  cardSlideDir: '', // '' | 'next' | 'prev'
   peekWordCount: 0,
   gapExpanded: false,
   briefExpanded: false,
@@ -638,7 +639,11 @@ function renderOverview() {
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
           ${coverArt ? `<img class="cover-thumb" src="${coverArt.src}" alt="Show artwork" data-action="view-art" data-art-id="${esc(coverArt.id)}" style="cursor:pointer;">` : ''}
           <div style="flex:1;min-width:0;">
-            <div style="font-family:var(--font-display);font-size:20px;">${esc(roleDisplayName())}</div>
+            <div style="font-family:var(--font-display);font-size:21px;">${esc(roleDisplayName())}</div>
+            <div class="masthead-rules" aria-hidden="true">
+              <div class="masthead-rule-thick"></div>
+              <div class="masthead-rule-thin"></div>
+            </div>
             <div class="small muted">${isDefault ? esc(payload.analysis.characterBrief.bio) : 'Custom role selection'}</div>
           </div>
           <button class="pill-btn" data-action="open-settings">Switch role</button>
@@ -1083,59 +1088,85 @@ function renderCueCardsTab(deck) {
       `).join('')
     : `<div class="small muted" style="font-style:italic;">You open this exchange.</div>`;
 
-  // Target line hint / reveal
+  // Target line hint on front face
   let hintDisplay = '';
-  if (!ui.cardRevealed) {
-    if (state.promptStyle === 'first') hintDisplay = buildFirstLettersHint(card.spokenTarget, ui.peekWordCount);
-    else if (state.promptStyle === 'half') hintDisplay = buildHalfBlankedHint(card.spokenTarget, ui.peekWordCount);
-    else if (ui.peekWordCount > 0) hintDisplay = buildPeekPrefixHint(card.spokenTarget, ui.peekWordCount);
-  }
+  if (state.promptStyle === 'first') hintDisplay = buildFirstLettersHint(card.spokenTarget, ui.peekWordCount);
+  else if (state.promptStyle === 'half') hintDisplay = buildHalfBlankedHint(card.spokenTarget, ui.peekWordCount);
+  else if (ui.peekWordCount > 0) hintDisplay = buildPeekPrefixHint(card.spokenTarget, ui.peekWordCount);
 
   const cueSpeakText = card.cueLines.map((c) => c.spokenText || c.text).join(' ');
   const totalWords = card.spokenTarget.trim().split(/\s+/).filter(Boolean).length;
   const userNote = state.notes[card.blockId];
+  const statusBorderClass = status === 'learned' ? 'status-learned' : status === 'shaky' ? 'status-shaky' : '';
+  const slideAnimClass = ui.cardSlideDir === 'next' ? 'slide-in-next' : ui.cardSlideDir === 'prev' ? 'slide-in-prev' : '';
+  ui.cardSlideDir = '';
 
   const cardSurface = `
-    <div class="card cue-card-surface" id="swipe-card">
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            ${statusBadge}
-            <span class="badge">p${card.page}</span>
-            ${card.targetBlock.isLyrics ? '<span class="badge badge-spot">♪ SONG</span>' : ''}
-            ${card.sentenceCount > 1 ? `<span class="badge">Sentence ${card.sentenceNumber}/${card.sentenceCount}</span>` : ''}
+    <div class="cue-deck-stage">
+      <div class="cue-swipe-wrap ${slideAnimClass}" id="swipe-card">
+        <div class="cue-card-flipper ${ui.cardRevealed ? 'is-flipped' : ''}" id="cue-flipper" data-action="toggle-reveal" role="button" tabindex="0">
+
+          <!-- FRONT FACE: CUE + PROMPT -->
+          <div class="card cue-face cue-face-front ${statusBorderClass}">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <span class="speaker-tag mine">${card.cueIsEcho ? 'JUST SAID' : 'CUE'}</span>
+                  ${statusBadge}
+                  <span class="badge">p${card.page}</span>
+                  ${card.targetBlock.isLyrics ? '<span class="badge badge-spot">♪ SONG</span>' : ''}
+                  ${card.sentenceCount > 1 ? `<span class="badge">Sentence ${card.sentenceNumber}/${card.sentenceCount}</span>` : ''}
+                </div>
+                ${canSpeak() && cueSpeakText ? `<button class="pill-btn" style="min-height:34px;font-size:12px;" data-action="speak-cue">🔊 Cue</button>` : ''}
+              </div>
+
+              ${gapHtml}
+              ${card.precedingDir ? `<div class="stage-dir">[${esc(card.precedingDir)}]</div>` : ''}
+              ${cueHtml}
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <hr class="cue-divider">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span class="speaker-tag mine">
+                  YOUR LINE · ${esc(card.targetBlock.displayCharacter || card.targetBlock.character)}
+                  ${card.sentenceCount > 1 ? ` · ${card.sentenceNumber}/${card.sentenceCount}` : ''}
+                </span>
+                ${state.promptStyle === 'cue'
+                  ? `<button class="btn btn-outline btn-sm" data-action="${ui.peekWordCount < totalWords ? 'peek-word' : 'toggle-reveal'}">${ui.peekWordCount < totalWords ? 'Peek word' : 'Turn over'}</button>`
+                  : ''}
+              </div>
+              ${hintDisplay
+                ? `<div class="hint-text">${esc(hintDisplay)}</div>`
+                : `<div class="small muted" style="font-style:italic;">Say it aloud, then tap the card to see it.</div>`
+              }
+              <div class="tiny muted" style="text-align:center;margin-top:2px;">Tap the card to reveal your line</div>
+            </div>
           </div>
-          ${canSpeak() && cueSpeakText ? `<button class="pill-btn" style="min-height:34px;font-size:12px;" data-action="speak-cue">🔊 Cue</button>` : ''}
-        </div>
 
-        ${gapHtml}
-        ${card.precedingDir ? `<div class="stage-dir">[${esc(card.precedingDir)}]</div>` : ''}
-        ${cueHtml}
-      </div>
+          <!-- BACK FACE: REVEALED LINE -->
+          <div class="card cue-face cue-face-back ${statusBorderClass}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="speaker-tag mine">${esc(card.targetBlock.displayCharacter || card.targetBlock.character)}${card.sentenceCount > 1 ? ` · ${card.sentenceNumber}/${card.sentenceCount}` : ''}</span>
+                ${card.targetBlock.isLyrics ? '<span class="badge badge-spot">♪ Sung</span>' : ''}
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-outline btn-sm" data-action="open-note" data-block="${card.blockId}">${userNote ? 'Edit note' : '+ Note'}</button>
+                <button class="btn btn-outline btn-sm" data-action="jump-to-script" data-scene="${card.sceneNumber}">In script →</button>
+              </div>
+            </div>
 
-      <div class="answer-box ${ui.cardRevealed ? 'revealed' : ''}" data-action="toggle-reveal" role="button" tabindex="0">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <span class="speaker-tag mine">
-            ${esc(card.targetBlock.displayCharacter || card.targetBlock.character)}
-            ${card.targetBlock.parenthetical ? ` <span style="font-weight:400;text-transform:none;">${esc(card.targetBlock.parenthetical)}</span>` : ''}
-          </span>
-          <span class="tiny muted">${ui.cardRevealed ? 'Tap to hide' : 'Tap to reveal'}</span>
-        </div>
-        ${ui.cardRevealed
-          ? `<div class="script-text">${esc(card.spokenTarget)}</div>`
-          : hintDisplay
-            ? `<div class="hint-text">${esc(hintDisplay)}</div>`
-            : `<div class="reveal-tap-area"><span class="small muted">Say your line aloud, then tap to check</span></div>`
-        }
-        ${userNote ? `<div class="note-chip">📝 ${esc(userNote)}</div>` : ''}
-      </div>
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:10px;padding:8px 0;">
+              ${card.targetBlock.parenthetical ? `<div class="stage-dir">${esc(card.targetBlock.parenthetical)}</div>` : ''}
+              <div class="script-text" style="font-size:19px;line-height:1.55;">${esc(card.spokenTarget)}</div>
+              ${userNote ? `<div class="note-chip">📝 ${esc(userNote)}</div>` : ''}
+            </div>
 
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;gap:6px;">
-          ${!ui.cardRevealed && ui.peekWordCount < totalWords ? `<button class="btn btn-outline btn-sm" data-action="peek-word">Peek word</button>` : ''}
-          <button class="btn btn-outline btn-sm" data-action="open-note" data-block="${card.blockId}">${userNote ? 'Edit note' : '+ Note'}</button>
+            <div class="tiny muted" style="text-align:center;">Tap the card to see the cue again</div>
+          </div>
+
         </div>
-        <button class="btn btn-outline btn-sm" data-action="jump-to-script" data-scene="${card.sceneNumber}">In script →</button>
       </div>
     </div>
   `;
@@ -1205,7 +1236,7 @@ function renderRunSceneTab() {
           <span class="tiny muted">p${b.page}</span>
         </div>
         ${showText
-          ? `<div class="script-text">${esc(b.spokenText || b.text)}</div>`
+          ? `<div class="script-text ${isCurrent && mine && ui.runRevealed ? 'run-reveal-pop' : ''}">${esc(b.spokenText || b.text)}</div>`
           : `<div class="hidden-line-mask">Your line — tap to reveal</div>`
         }
       </div>
@@ -1480,37 +1511,78 @@ function bindAppEvents() {
     });
   }
 
-  // Touch swipe on cue card
+  // Touch swipe with live drag feedback on cue card
   const swipeCard = document.getElementById('swipe-card');
   if (swipeCard) {
     let startX = 0;
     let startY = 0;
+    let dragging = false;
+    let lockedVertical = false;
     swipeCard.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) return;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
+      dragging = false;
+      lockedVertical = false;
+    }, { passive: true });
+    swipeCard.addEventListener('touchmove', (e) => {
+      if (e.touches.length !== 1 || lockedVertical) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (!dragging) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+          lockedVertical = true;
+          return;
+        }
+        if (Math.abs(dx) > 10) {
+          dragging = true;
+          swipeCard.classList.add('dragging');
+        }
+      }
+      if (dragging) {
+        const tilt = (dx * 0.018).toFixed(2);
+        const fade = Math.max(0.55, 1 - Math.abs(dx) / 420);
+        swipeCard.style.transform = `translateX(${dx}px) rotate(${tilt}deg)`;
+        swipeCard.style.opacity = String(fade);
+      }
     }, { passive: true });
     swipeCard.addEventListener('touchend', (e) => {
       if (e.changedTouches.length !== 1) return;
+      swipeCard.classList.remove('dragging');
       const dx = e.changedTouches[0].clientX - startX;
       const dy = e.changedTouches[0].clientY - startY;
-      if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        const deck = getActiveDeck();
+      const deck = getActiveDeck();
+      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         if (dx < 0 && ui.cardIndex < deck.length - 1) {
-          ui.cardIndex++;
-          ui.cardRevealed = false;
-          ui.peekWordCount = 0;
-          ui.gapExpanded = false;
-          render();
+          slideToCard(ui.cardIndex + 1, 'next', swipeCard);
+          return;
         } else if (dx > 0 && ui.cardIndex > 0) {
-          ui.cardIndex--;
-          ui.cardRevealed = false;
-          ui.peekWordCount = 0;
-          ui.gapExpanded = false;
-          render();
+          slideToCard(ui.cardIndex - 1, 'prev', swipeCard);
+          return;
         }
       }
+      swipeCard.style.transform = '';
+      swipeCard.style.opacity = '';
     }, { passive: true });
+  }
+}
+
+function slideToCard(nextIndex, dir, swipeEl = document.getElementById('swipe-card')) {
+  const commit = () => {
+    ui.cardIndex = nextIndex;
+    ui.cardRevealed = false;
+    ui.peekWordCount = 0;
+    ui.gapExpanded = false;
+    ui.cardSlideDir = dir;
+    render();
+  };
+  if (swipeEl) {
+    swipeEl.classList.remove('dragging', 'slide-in-next', 'slide-in-prev');
+    swipeEl.style.transform = dir === 'next' ? 'translateX(-64px)' : 'translateX(64px)';
+    swipeEl.style.opacity = '0.2';
+    setTimeout(commit, 130);
+  } else {
+    commit();
   }
 }
 
@@ -1682,10 +1754,16 @@ document.addEventListener('click', (e) => {
       render();
       break;
 
-    case 'toggle-reveal':
+    case 'toggle-reveal': {
       ui.cardRevealed = !ui.cardRevealed;
-      render();
+      const flipper = document.getElementById('cue-flipper');
+      if (flipper) {
+        flipper.classList.toggle('is-flipped', ui.cardRevealed);
+      } else {
+        render();
+      }
       break;
+    }
 
     case 'peek-word':
       ui.peekWordCount++;
@@ -1704,22 +1782,14 @@ document.addEventListener('click', (e) => {
 
     case 'prev-card':
       if (ui.cardIndex > 0) {
-        ui.cardIndex--;
-        ui.cardRevealed = false;
-        ui.peekWordCount = 0;
-        ui.gapExpanded = false;
-        render();
+        slideToCard(ui.cardIndex - 1, 'prev');
       }
       break;
 
     case 'next-card': {
       const deck = getActiveDeck();
       if (ui.cardIndex < deck.length - 1) {
-        ui.cardIndex++;
-        ui.cardRevealed = false;
-        ui.peekWordCount = 0;
-        ui.gapExpanded = false;
-        render();
+        slideToCard(ui.cardIndex + 1, 'next');
       }
       break;
     }
@@ -1735,15 +1805,16 @@ document.addEventListener('click', (e) => {
         saveState();
         const newDeck = getActiveDeck();
         if (ui.cardIndex < newDeck.length - 1) {
-          if (ui.cardDeckMode === 'all' || recall === 'FORGOT') ui.cardIndex++;
+          const nextIdx = (ui.cardDeckMode === 'all' || recall === 'FORGOT') ? ui.cardIndex + 1 : ui.cardIndex;
+          slideToCard(nextIdx, 'next');
         } else {
           ui.cardIndex = Math.max(0, newDeck.length - 1);
+          ui.cardRevealed = false;
+          ui.peekWordCount = 0;
+          ui.gapExpanded = false;
+          render();
           showToast('Reached end of deck');
         }
-        ui.cardRevealed = false;
-        ui.peekWordCount = 0;
-        ui.gapExpanded = false;
-        render();
       }
       break;
     }

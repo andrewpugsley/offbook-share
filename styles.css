@@ -208,6 +208,53 @@ a {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  animation: screenFadeIn 180ms ease-out;
+}
+
+@keyframes screenFadeIn {
+  from { opacity: 0.7; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.masthead-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 2px;
+}
+
+.masthead-rule-thick {
+  height: 2px;
+  background: var(--ink);
+  width: 100%;
+}
+
+.masthead-rule-thin {
+  height: 1px;
+  background: var(--ink);
+  width: 100%;
+}
+
+html[data-theme="curtain"] .masthead-rules {
+  margin: 6px 0 2px;
+}
+
+html[data-theme="curtain"] .masthead-rule-thick {
+  width: 44px;
+  background: var(--accent);
+}
+
+html[data-theme="curtain"] .masthead-rule-thin {
+  display: none;
+}
+
+.run-reveal-pop {
+  animation: runRevealPop 220ms ease-out;
+}
+
+@keyframes runRevealPop {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .main-content.with-sticky-bar {
@@ -513,17 +560,111 @@ a {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
-/* Cue card */
-.cue-card-surface {
-  min-height: 290px;
+/* Cue card 3D flip & horizontal pager slide */
+.cue-deck-stage {
+  perspective: 1200px;
+  -webkit-perspective: 1200px;
+  overflow: hidden;
+  padding: 2px 2px 6px;
+}
+
+.cue-swipe-wrap {
+  will-change: transform, opacity;
+  transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1), opacity 200ms ease;
+}
+
+.cue-swipe-wrap.dragging {
+  transition: none;
+}
+
+.cue-swipe-wrap.slide-in-next {
+  animation: cueSlideInNext 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.cue-swipe-wrap.slide-in-prev {
+  animation: cueSlideInPrev 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes cueSlideInNext {
+  from {
+    opacity: 0.35;
+    transform: translateX(48px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cueSlideInPrev {
+  from {
+    opacity: 0.35;
+    transform: translateX(-48px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.cue-card-flipper {
+  display: grid;
+  width: 100%;
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+  transition: transform 420ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+  cursor: pointer;
+}
+
+.cue-card-flipper.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.cue-face {
+  grid-area: 1 / 1;
+  min-height: 330px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 14px;
-  position: relative;
+  gap: 12px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.cue-face-front {
+  transform: rotateY(0deg);
+  z-index: 2;
+}
+
+.cue-face-back {
+  transform: rotateY(180deg);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 30%, var(--card-solid)) 0%, var(--card-solid) 100%);
+  pointer-events: none;
+}
+
+.cue-card-flipper.is-flipped .cue-face-front {
+  pointer-events: none;
+}
+
+.cue-card-flipper.is-flipped .cue-face-back {
+  pointer-events: auto;
+}
+
+.cue-face.status-learned {
+  border: 2px solid var(--ok);
+}
+
+.cue-face.status-shaky {
+  border: 2px solid var(--spot);
+}
+
+.cue-divider {
+  border: 0;
+  border-top: 1px solid var(--rule-soft);
+  margin: 2px 0;
 }
 
 .cue-line-block {
